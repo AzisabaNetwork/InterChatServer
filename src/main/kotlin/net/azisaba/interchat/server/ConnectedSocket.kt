@@ -14,22 +14,51 @@ import net.azisaba.interchat.server.protocol.OutgoingPacket
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.close
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.CompletionException
+import net.azisaba.interchatserver.auth.PlayerIdPrincipal
 
 @Suppress("SqlResolve", "SqlNoDataSourceInspection")
-data class ConnectedSocket(
-    var uuid: UUID?,
+class ConnectedSocket(
     var server: String,
     val connection: DefaultWebSocketSession,
     val plainText: Boolean = false,
 ) {
+    @Volatile
+    var principal: PlayerIdPrincipal? = null
+        internal set
+
+    @Volatile
+    private var revoked = false
+
+    val uuid: UUID?
+        get() = principal?.player
+
+    internal fun invalidate() {
+        revoked = true
+    }
+
+    internal suspend fun closeAccess() {
+        invalidate()
+        withTimeoutOrNull(1000) {
+            connection.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Access expired or revoked"))
+        }
+    }
+
+    internal fun hasActiveAccess(): Boolean =
+        !revoked && principal?.let { it.expiresAt > System.currentTimeMillis() } == true
+
     /**
      * Sends packet to the connected socket
      * @param packet Packet to send
      * @return If the packet was sent successfully
      */
-    suspend fun sendPacket(packet: OutgoingPacket): Boolean =
-        try {
+    suspend fun sendPacket(packet: OutgoingPacket): Boolean {
+        if (!hasActiveAccess()) return false
+        return try {
             val normalizedPacket = if (!plainText) {
                 packet
             } else {
@@ -47,6 +76,7 @@ data class ConnectedSocket(
             }
             false
         }
+    }
 
     suspend fun sendMessage(message: String) = sendPacket(OutgoingMessagePacket(message))
 
@@ -55,7 +85,12 @@ data class ConnectedSocket(
     suspend fun sendFeedback(component: Component) = sendPacket(OutgoingFeedbackPacket(component))
 
     fun getSelectedGuildId(): Long =
-        InterChatApi.userManager.fetchUser(uuid ?: error("uuid is not set")).join().selectedGuild()
+        try {
+            InterChatApi.userManager.fetchUser(uuid ?: error("uuid is not set")).join().selectedGuild()
+        } catch (e: CompletionException) {
+            if (e.cause !is NoSuchElementException) throw e
+            -1L
+        }
 
     private fun componentJsonToPlainText(json: String): String =
         try {

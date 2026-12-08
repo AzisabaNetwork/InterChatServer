@@ -32,7 +32,7 @@ object InterChatApi : InterChat {
         Configuration.parse(DatabaseHolder.interChatConfig.url)
             .toBuilder()
             .user(DatabaseHolder.interChatConfig.user)
-            .user(DatabaseHolder.interChatConfig.password)
+            .password(DatabaseHolder.interChatConfig.password)
             .build()
     private val asyncExecutor: ExecutorService = Executors.newCachedThreadPool()
     val queryExecutor = object : QueryExecutor {

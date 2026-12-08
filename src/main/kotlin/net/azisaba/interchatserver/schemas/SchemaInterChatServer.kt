@@ -2,9 +2,12 @@
 
 package net.azisaba.interchatserver.schemas
 
+import net.azisaba.interchat.server.InterChatApi
 import net.azisaba.interchatserver.DatabaseHolder
 import net.azisaba.interchatserver.schemas.SchemaInterChatServer.PlayersTable.uuid
 import org.jetbrains.exposed.v1.core.dao.id.EntityID
+import org.jetbrains.exposed.v1.core.Table
+import org.jetbrains.exposed.v1.core.dao.id.LongIdTable
 import org.jetbrains.exposed.v1.core.dao.id.UIntIdTable
 import org.jetbrains.exposed.v1.core.dao.id.ULongIdTable
 import org.jetbrains.exposed.v1.core.eq
@@ -28,28 +31,40 @@ object SchemaInterChatServer {
         var name by PlayersTable.name
     }
 
-    object AccessTokensTable : UIntIdTable("access_tokens", "id") {
-        val hashedToken = varchar("hashed_token", length = 256).uniqueIndex()
-        val playerId = reference("player_id", PlayersTable)
+    object VerificationRequestsTable : Table("verification_requests") {
+        val requestId = binary("request_id", 32)
+        val claimedUuid = uuid("claimed_uuid")
+        val challenge = binary("challenge", 32)
+        val expiresAt = long("expires_at")
+        val approvedUuid = uuid("approved_uuid").nullable()
+        val exchangeCodeHash = binary("exchange_code_hash", 32).nullable()
+        val exchangeExpiresAt = long("exchange_expires_at").nullable()
+        val consumedAt = long("consumed_at").nullable()
+
+        override val primaryKey = PrimaryKey(requestId)
     }
 
-    class AccessToken(id: EntityID<UInt>) : UIntEntity(id) {
-        companion object : UIntEntityClass<AccessToken>(AccessTokensTable)
-
-        var hashedToken by AccessTokensTable.hashedToken
-        val player by Player referencedOn AccessTokensTable.playerId
+    object LinkSessionsTable : LongIdTable("link_sessions") {
+        val minecraftUuid = uuid("minecraft_uuid")
+        val expiresAt = long("expires_at")
+        val revokedAt = long("revoked_at").nullable()
     }
 
-    object RefreshTokensTable : UIntIdTable("refresh_tokens", "id") {
-        val hashedToken = varchar("hashed_token", length = 256).uniqueIndex()
-        val playerId = reference("player_id", PlayersTable)
+    object AccessTokensTable : Table("access_tokens") {
+        val hashedToken = binary("hashed_token", 32)
+        val expiresAt = long("expires_at")
+        val sessionId = reference("session_id", LinkSessionsTable)
+
+        override val primaryKey = PrimaryKey(hashedToken)
     }
 
-    class RefreshToken(id: EntityID<UInt>) : UIntEntity(id) {
-        companion object : UIntEntityClass<RefreshToken>(RefreshTokensTable)
+    object RefreshTokensTable : Table("refresh_tokens") {
+        val hashedToken = binary("hashed_token", 32)
+        val expiresAt = long("expires_at")
+        val sessionId = reference("session_id", LinkSessionsTable)
+        val consumedAt = long("consumed_at").nullable()
 
-        var hashedToken by RefreshTokensTable.hashedToken
-        val player by Player referencedOn RefreshTokensTable.playerId
+        override val primaryKey = PrimaryKey(hashedToken)
     }
 
     object MessagesTable : ULongIdTable("messages", "id") {
@@ -74,6 +89,6 @@ object SchemaInterChatServer {
 
     fun getUsernameById(id: UUID) =
         transaction(DatabaseHolder.database) {
-            Player.find { uuid eq id.toString() }.single().name
-        }
+            Player.find { uuid eq id.toString() }.singleOrNull()?.name
+        } ?: InterChatApi.userManager.fetchUser(id).join().name()
 }

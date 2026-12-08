@@ -12,7 +12,7 @@ import java.util.*
 //private val empty: Map<String, Map<String, String>> = mapOf("prefix" to emptyMap(), "suffix" to emptyMap())
 
 @Serializable
-@Resource("/interchat/userdata")
+@Resource("/v1/userdata")
 class RouteUserData : RequestHandler() {
     override suspend fun RoutingContext.handleRequest() {
         val playerString = call.request.queryParameters["uuid"] ?: run {

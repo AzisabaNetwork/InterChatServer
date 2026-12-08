@@ -13,10 +13,6 @@ object TokenUtil {
         return Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode(bytes)
     }
 
-    fun sha256Hex(input: String): String {
-        val bytes = MessageDigest
-            .getInstance("SHA-256")
-            .digest(input.toByteArray(Charsets.UTF_8))
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
+    fun sha256(input: String): ByteArray =
+        MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
 }

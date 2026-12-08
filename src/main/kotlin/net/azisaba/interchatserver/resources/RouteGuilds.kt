@@ -12,7 +12,7 @@ import net.azisaba.interchatserver.handler.respondJson
 
 @Suppress("unused")
 @Serializable
-@Resource("/interchat/guilds")
+@Resource("/v1/guilds")
 class RouteGuilds {
     @Serializable
     @Resource("list")

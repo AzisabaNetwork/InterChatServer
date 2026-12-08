@@ -9,7 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import net.azisaba.interchat.api.data.PlayerPosData
 import net.azisaba.interchat.api.data.SenderInfo
 import net.azisaba.interchat.api.guild.GuildInviteResult
@@ -31,7 +30,7 @@ import net.azisaba.interchat.server.UserDataProviderImpl
 import net.azisaba.interchat.server.protocol.OutgoingErrorMessagePacket
 import net.azisaba.interchat.server.protocol.OutgoingGuildPacket
 import net.azisaba.interchatserver.handler.WebSocketRequestHandler
-import net.azisaba.interchatserver.authSimple
+import net.azisaba.interchatserver.auth.VerificationStore
 import net.azisaba.interchatserver.util.DurationUtil
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.ClickEvent
@@ -42,25 +41,9 @@ import java.time.Duration
 import java.util.concurrent.CompletionException
 
 @Serializable
-@Resource("/interchat/stream")
+@Resource("/v1/stream")
 class RouteStream : WebSocketRequestHandler() {
-    override suspend fun DefaultWebSocketServerSession.handleRequest() {
-        val server = call.request.queryParameters["server"] ?: run {
-            return close(CloseReason(CloseReason.Codes.GOING_AWAY, "server parameter must be specified"))
-        }
-        val conn = ConnectedSocket(null, server, this)
-        InterChatPacketListener.sockets += conn
-        try {
-            for (frame in incoming) {
-                frame as? Frame.Text ?: continue
-                val packet = Json.decodeFromString<Packet>(frame.readText())
-                if (conn.uuid == null && packet !is AuthPacket) continue // if not authenticated and packet is not AuthPacket, ignore it
-                packet.handle(conn) // actually handle packet
-            }
-        } finally {
-            InterChatPacketListener.sockets -= conn
-        }
-    }
+    override suspend fun DefaultWebSocketServerSession.handleRequest() = handleStream()
 
     @Serializable
     sealed interface Packet {
@@ -69,11 +52,10 @@ class RouteStream : WebSocketRequestHandler() {
 
     @SerialName("auth")
     @Serializable
-    data class AuthPacket(val key: String) : Packet {
+    class AuthPacket(@SerialName("access_token") private val accessToken: String) : Packet {
         override suspend fun handle(connection: ConnectedSocket) {
             if (connection.uuid == null) {
-                val principal = authSimple(key) ?: run {
-                    connection.sendPacket(OutgoingErrorMessagePacket("Invalid API Key"))
+                val principal = VerificationStore.authenticate(accessToken) ?: run {
                     return connection.connection.close(
                         CloseReason(
                             CloseReason.Codes.GOING_AWAY,
@@ -81,8 +63,7 @@ class RouteStream : WebSocketRequestHandler() {
                         )
                     )
                 }
-                connection.uuid = principal.player
-                connection.sendPacket(OutgoingGuildPacket(connection.getSelectedGuildId()))
+                connection.principal = principal
             }
         }
     }

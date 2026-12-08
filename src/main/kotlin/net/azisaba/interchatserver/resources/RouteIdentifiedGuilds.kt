@@ -5,9 +5,6 @@ import io.ktor.resources.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
 import io.ktor.server.routing.RoutingContext
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -22,7 +19,7 @@ import net.azisaba.interchatserver.handler.respondJson
 import net.azisaba.interchatserver.schemas.SchemaInterChatServer
 
 @Serializable
-@Resource("/interchat/guilds/{id}")
+@Resource("/v1/guilds/{id}")
 data class RouteIdentifiedGuilds(val id: Long) {
     @Serializable
     @Resource("members")
@@ -55,9 +52,6 @@ data class RouteIdentifiedGuilds(val id: Long) {
                     )) + JsonObject(extraData)
                 })
             } catch (e: Exception) {
-                if (e is CancellationException) {
-                    currentCoroutineContext().ensureActive()
-                }
                 e.printStackTrace()
                 return call.respondJson(mapOf("error" to "not found"), status = HttpStatusCode.NotFound)
             }

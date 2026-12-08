@@ -25,11 +25,18 @@ import net.kyori.adventure.text.format.TextDecoration
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.util.*
+import java.util.concurrent.ConcurrentHashMap
 import java.util.stream.Collectors
 
 @Suppress("SqlNoDataSourceInspection", "SqlResolve")
 object InterChatPacketListener : PacketListener {
-    val sockets: MutableSet<ConnectedSocket> = Collections.synchronizedSet(LinkedHashSet())
+    val sockets: MutableSet<ConnectedSocket> = ConcurrentHashMap.newKeySet()
+
+    suspend fun closeRevokedSession(sessionId: Long) {
+        val affected = sockets.filter { it.principal?.sessionId == sessionId }
+        affected.forEach { it.invalidate() }
+        affected.forEach { it.closeAccess() }
+    }
     val getHideAllUntil = MemoizeFunctions.memoize<UUID, Long>(10000) { uuid ->
         try {
             InterChatApi.querySql("SELECT `hide_all_until` FROM `players` WHERE `id` = ?") { ps ->

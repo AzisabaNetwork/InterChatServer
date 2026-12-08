@@ -1,7 +1,7 @@
 ktor:
   deployment:
     port: $PORT:8080
-    host: 0.0.0.0
+    host: $HOST:127.0.0.1
   application:
     modules:
       - net.azisaba.interchatserver.DatabaseInitKt.configureDatabase
@@ -31,4 +31,6 @@ redis:
   port: $REDIS_PORT:6379
   username: ${REDIS_USERNAME:}
   password: ${REDIS_PASSWORD:}
-VERIFICATION_SERVER_TOKEN: $VERIFICATION_SERVER_TOKEN
+verify:
+  clientCertSha256: ${VERIFY_CLIENT_CERT_SHA256:}
+  trustedProxyAddresses: $VERIFY_TRUSTED_PROXY_ADDRESSES:127.0.0.1

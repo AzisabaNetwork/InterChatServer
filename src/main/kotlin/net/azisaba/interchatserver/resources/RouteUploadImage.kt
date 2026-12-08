@@ -20,7 +20,7 @@ private val client = HttpClient(CIO)
 private val limiter = mutableMapOf<UUID, Long>() // <player, expire>
 
 @Serializable
-@Resource("/interchat/upload_image")
+@Resource("/v1/upload_image")
 class RouteUploadImage : RequestHandler() {
     override suspend fun RoutingContext.handleRequest() {
         val uuid = call.authentication.principal<PlayerIdPrincipal>()?.player ?: return run {

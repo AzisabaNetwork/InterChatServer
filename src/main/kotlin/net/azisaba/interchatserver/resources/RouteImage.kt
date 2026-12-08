@@ -15,7 +15,7 @@ import net.azisaba.interchatserver.handler.RequestHandler
 private val client = HttpClient(CIO)
 
 @Serializable
-@Resource("/interchat/image")
+@Resource("/v1/image")
 class RouteImage : RequestHandler() {
     override suspend fun RoutingContext.handleRequest() {
         val key = call.request.queryParameters["key"]
