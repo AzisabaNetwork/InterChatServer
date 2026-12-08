@@ -1,23 +1,30 @@
 package net.azisaba.interchatserver.resources
 
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
-import io.ktor.http.HttpStatusCode
+import io.ktor.http.*
 import io.ktor.resources.*
-import io.ktor.server.auth.authentication
-import io.ktor.server.request.receiveChannel
-import io.ktor.server.routing.RoutingContext
-import io.ktor.utils.io.availableForRead
+import io.ktor.server.auth.*
+import io.ktor.server.request.*
+import io.ktor.server.routing.*
+import io.ktor.utils.io.*
 import kotlinx.serialization.Serializable
 import net.azisaba.interchatserver.WorkingDirectory
 import net.azisaba.interchatserver.auth.PlayerIdPrincipal
 import net.azisaba.interchatserver.handler.RequestHandler
 import net.azisaba.interchatserver.handler.respondJson
-import java.util.UUID
+import java.util.*
+import kotlin.io.path.writeBytes
 
-private val maxBytes = 1024 * 1024 * 8
-private val client = HttpClient(CIO)
+private const val maxBytes = 1024 * 1024 * 8
 private val limiter = mutableMapOf<UUID, Long>() // <player, expire>
+private val PNG_MAGIC_BYTES = byteArrayOf(
+    0x89.toByte(), 0x50, 0x4E, 0x47,
+    0x0D, 0x0A, 0x1A, 0x0A
+)
+
+fun ByteArray.isPng(): Boolean {
+    if (this.size < PNG_MAGIC_BYTES.size) return false
+    return PNG_MAGIC_BYTES.indices.all { i -> this[i] == PNG_MAGIC_BYTES[i] }
+}
 
 @Serializable
 @Resource("/v1/upload_image")
@@ -35,7 +42,11 @@ class RouteUploadImage : RequestHandler() {
         if (channel.availableForRead > maxBytes) {
             return call.respondJson(mapOf("error" to "file too large"), status = HttpStatusCode.BadRequest)
         }
-        WorkingDirectory.writeStream("images/$randomUuid.png", channel)
+        val data = channel.toByteArray()
+        if (!data.isPng()) {
+            return call.respondJson(mapOf("error" to "invalid file"), status = HttpStatusCode.BadRequest)
+        }
+        WorkingDirectory.images.resolve("$randomUuid.png").writeBytes(data)
         call.respondJson(mapOf("status" to "accepted", "uuid" to randomUuid))
     }
 }
