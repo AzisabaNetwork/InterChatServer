@@ -1,0 +1,37 @@
+package net.azisaba.interchatserver.resources
+
+import io.ktor.resources.*
+import io.ktor.server.routing.RoutingContext
+import kotlinx.serialization.Serializable
+import net.azisaba.interchat.api.data.ChatMetaNodeData
+import net.azisaba.interchat.server.UserDataProviderImpl
+import net.azisaba.interchatserver.handler.RequestHandler
+import net.azisaba.interchatserver.handler.respondJson
+import java.util.*
+
+//private val empty: Map<String, Map<String, String>> = mapOf("prefix" to emptyMap(), "suffix" to emptyMap())
+
+@Serializable
+@Resource("/interchat/userdata")
+class RouteUserData : RequestHandler() {
+    override suspend fun RoutingContext.handleRequest() {
+        val playerString = call.request.queryParameters["uuid"] ?: run {
+            return call.respondJson(mapOf("error" to "uuid parameter must be specified"))
+        }
+        val uuid = try {
+            UUID.fromString(playerString)
+        } catch (_: IllegalArgumentException) {
+            return call.respondJson(mapOf("error" to "invalid uuid"))
+        }
+//        val server = call.request.queryParameters["server"] ?: run {
+//            return call.respondJson(empty)
+//        }
+        // results may be cached up to an hour
+        return call.respondJson(
+            mapOf(
+                "prefix" to ChatMetaNodeData.toMap(UserDataProviderImpl.getChatMetaNodeDataList(uuid, "prefix")),
+                "suffix" to ChatMetaNodeData.toMap(UserDataProviderImpl.getChatMetaNodeDataList(uuid, "suffix")),
+            )
+        )
+    }
+}

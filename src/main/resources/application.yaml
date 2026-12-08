@@ -1,0 +1,34 @@
+ktor:
+  deployment:
+    port: $PORT:8080
+    host: 0.0.0.0
+  application:
+    modules:
+      - net.azisaba.interchatserver.DatabaseInitKt.configureDatabase
+      - net.azisaba.interchatserver.SerializationKt.configureSerialization
+      - net.azisaba.interchatserver.SecurityKt.configureSecurity
+      - net.azisaba.interchatserver.WebsocketsKt.configureWebsockets
+      - net.azisaba.interchatserver.ResourcesKt.configureResources
+      - net.azisaba.interchatserver.RoutingKt.configureRouting
+
+database:
+  url: $DATABASE_URL
+  user: $DATABASE_USER
+  password: $DATABASE_PASSWORD
+  driver: org.mariadb.jdbc.Driver
+interchatDatabase:
+  url: $INTERCHAT_DATABASE_URL
+  user: $INTERCHAT_DATABASE_USER
+  password: $INTERCHAT_DATABASE_PASSWORD
+  driver: org.mariadb.jdbc.Driver # This is ignored
+luckpermsDatabase:
+  url: $LUCKPERMS_DATABASE_URL
+  user: $LUCKPERMS_DATABASE_USER
+  password: $LUCKPERMS_DATABASE_PASSWORD
+  driver: org.mariadb.jdbc.Driver
+redis:
+  hostname: $REDIS_HOSTNAME
+  port: $REDIS_PORT:6379
+  username: ${REDIS_USERNAME:}
+  password: ${REDIS_PASSWORD:}
+VERIFICATION_SERVER_TOKEN: $VERIFICATION_SERVER_TOKEN
