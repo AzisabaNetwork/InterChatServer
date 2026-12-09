@@ -28,7 +28,7 @@ import net.azisaba.interchat.server.InterChatApi
 import net.azisaba.interchat.server.InterChatPacketListener
 import net.azisaba.interchat.server.JedisBoxProvider
 import net.azisaba.interchat.server.UserDataProviderImpl
-import net.azisaba.interchat.server.protocol.OutgoingErrorMessagePacket
+import net.azisaba.interchat.server.clientMessage
 import net.azisaba.interchat.server.protocol.OutgoingGuildPacket
 import net.azisaba.interchatserver.handler.WebSocketRequestHandler
 import net.azisaba.interchatserver.auth.VerificationStore
@@ -74,13 +74,13 @@ class RouteStream : WebSocketRequestHandler() {
     data class MessagePacket(val guildId: Long? = null, val message: String) : Packet {
         override suspend fun handle(connection: ConnectedSocket) {
             if (InterChatPacketListener.getHideAllUntil(connection.uuid!!) > System.currentTimeMillis()) {
-                connection.sendPacket(OutgoingErrorMessagePacket("hideallが有効になっているため、メッセージを送信できません。"))
+                connection.sendError(clientMessage("error.hide_all"))
                 return
             }
             val guildId = guildId ?: connection.getSelectedGuildId()
             val self = InterChatApi.guildManager.getMember(guildId, connection.uuid!!).join()
             if (self.hiddenByMember()) {
-                connection.sendPacket(OutgoingErrorMessagePacket("このギルドをhideしているため、メッセージを送信できません。"))
+                connection.sendError(clientMessage("error.guild_hidden"))
                 return
             }
             var newMessage: String = message
@@ -113,9 +113,9 @@ class RouteStream : WebSocketRequestHandler() {
             when (val result = GuildCreation.create(connection.uuid!!, name)) {
                 is GuildCreation.Result.Created -> {
                     connection.sendPacket(OutgoingGuildPacket(result.guildId))
-                    connection.sendFeedback(Component.text("ギルドを作成しました。"))
+                    connection.sendFeedback(clientMessage("guild.created"))
                 }
-                is GuildCreation.Result.Rejected -> connection.sendPacket(OutgoingErrorMessagePacket(result.message))
+                is GuildCreation.Result.Rejected -> connection.sendError(clientMessage(result.messageKey))
             }
         }
     }
@@ -152,7 +152,7 @@ class RouteStream : WebSocketRequestHandler() {
             val self = InterChatApi.guildManager.getMember(selectedGuild, connection.uuid!!).join()
             // check permission
             if (GuildRole.MODERATOR.ordinal < self.role().ordinal) {
-                connection.sendPacket(OutgoingErrorMessagePacket("Missing permission"))
+                connection.sendError(clientMessage("error.permission"))
                 return
             }
             // resolve uuid
@@ -160,24 +160,26 @@ class RouteStream : WebSocketRequestHandler() {
             // check existing member
             try {
                 InterChatApi.guildManager.getMember(selectedGuild, user.id()).join()
-                connection.sendPacket(OutgoingErrorMessagePacket("$player is already a member of this guild"))
+                connection.sendError(clientMessage("guild.already_member", Component.text(player)))
                 return
             } catch (_: CompletionException) {
                 // not in guild, that's expected
             }
             // check if player is accepting invites
             if (!user.acceptingInvites()) {
-                connection.sendPacket(OutgoingErrorMessagePacket("$player is not accepting invites"))
+                connection.sendError(clientMessage("guild.invites_disabled", Component.text(player)))
                 return
             }
             // check ban
             InterChatApi.guildManager.getBan(selectedGuild, user.id()).join().orElse(null)?.let { ban ->
-                if (ban.reasonPublic() || GuildRole.MODERATOR.ordinal >= self.role().ordinal) {
-                    // if public / moderator or higher
-                    connection.sendPacket(OutgoingErrorMessagePacket("$player is banned from this guild for ${ban.reason()}"))
+                val reason = ban.reason()
+                val canSeeReason = ban.reasonPublic() || GuildRole.MODERATOR.ordinal >= self.role().ordinal
+                val message = if (canSeeReason && reason != null) {
+                    clientMessage("guild.banned_reason", Component.text(player), Component.text(reason))
                 } else {
-                    connection.sendPacket(OutgoingErrorMessagePacket("$player is banned from this guild"))
+                    clientMessage("guild.banned", Component.text(player))
                 }
+                connection.sendError(message)
                 return
             }
             // add invite entry to database
@@ -203,13 +205,13 @@ class RouteStream : WebSocketRequestHandler() {
             val guild = try {
                 InterChatApi.guildManager.fetchGuildByName(guildName).join()
             } catch (_: CompletionException) {
-                connection.sendPacket(OutgoingErrorMessagePacket("${connection.uuid} is not invited to $guildName"))
+                connection.sendError(clientMessage("guild.not_invited", Component.text(guildName)))
                 return
             }
             val invite = try {
                 InterChatApi.guildManager.getInvite(guild.id(), connection.uuid!!).join().apply { delete().join() }
             } catch (_: CompletionException) {
-                connection.sendPacket(OutgoingErrorMessagePacket("${connection.uuid} is not invited to $guildName"))
+                connection.sendError(clientMessage("guild.not_invited", Component.text(guildName)))
                 return
             }
             if (accept) {
@@ -229,7 +231,7 @@ class RouteStream : WebSocketRequestHandler() {
                 val actor = InterChatApi.userManager.fetchUser(connection.uuid!!).join()
                 InterChatApi.submitLog(guild.id(), actor, "Accepted the invite from " + invite.actor() + " (" + actor.name() + ") and joined the guild")
             } else {
-                connection.sendFeedback(Component.text("${guild.name()}の招待を却下しました。", NamedTextColor.GREEN))
+                connection.sendFeedback(clientMessage("guild.invite_declined", Component.text(guild.name())).color(NamedTextColor.GREEN))
             }
             Protocol.GUILD_INVITE_RESULT.send(
                 JedisBoxProvider.jedisBox.pubSubHandler,
@@ -244,12 +246,17 @@ class RouteStream : WebSocketRequestHandler() {
         override suspend fun handle(connection: ConnectedSocket) {
             val selectedGuild = connection.getSelectedGuildId()
             if (selectedGuild == -1L) {
-                connection.sendPacket(OutgoingErrorMessagePacket("ギルドが選択されていません。"))
+                connection.sendError(clientMessage("guild.not_selected"))
                 return
             }
             val member = InterChatApi.guildManager.getMember(selectedGuild, connection.uuid!!).join()
             GuildMember(member.guildId(), member.uuid(), member.role(), nickname, member.hiddenByMember()).update().join()
-            connection.sendFeedback(Component.text("ニックネームを設定しました。($nickname)", NamedTextColor.GREEN))
+            val feedback = if (nickname == null) {
+                clientMessage("guild.nickname_cleared")
+            } else {
+                clientMessage("guild.nickname_set", Component.text(nickname))
+            }
+            connection.sendFeedback(feedback.color(NamedTextColor.GREEN))
         }
     }
 
@@ -263,9 +270,9 @@ class RouteStream : WebSocketRequestHandler() {
                 ps.executeUpdate()
             }
             if (doTranslate) {
-                connection.sendFeedback(Component.text("かな変換をオンにしました。", NamedTextColor.GREEN))
+                connection.sendFeedback(clientMessage("translation.enabled").color(NamedTextColor.GREEN))
             } else {
-                connection.sendFeedback(Component.text("かな変換をオフにしました。", NamedTextColor.GREEN))
+                connection.sendFeedback(clientMessage("translation.disabled").color(NamedTextColor.GREEN))
             }
         }
     }
@@ -286,19 +293,20 @@ class RouteStream : WebSocketRequestHandler() {
             val role = GuildRole.valueOf(roleString.uppercase())
             if (self.role() != GuildRole.OWNER) {
                 // member must be owner
-                connection.sendPacket(OutgoingErrorMessagePacket("あなたはギルドのオーナーではありません。"))
+                connection.sendError(clientMessage("guild.owner_required"))
                 return
             }
             if (member.role() == GuildRole.OWNER && role != GuildRole.OWNER) {
                 val owners = self.guild.join().members.join().count { it.role() == GuildRole.OWNER }
                 if (owners == 1) {
                     // guild must have at least one owner
-                    connection.sendPacket(OutgoingErrorMessagePacket("オーナーが一人未満になるためこの操作は実行できません。"))
+                    connection.sendError(clientMessage("guild.last_owner"))
                     return
                 }
             }
             member.update(role).join()
-            connection.sendFeedback(Component.text("${user.name()}の権限を${roleString}に設定しました。", NamedTextColor.GREEN))
+            val roleName = clientMessage("guild.role.${role.name.lowercase()}")
+            connection.sendFeedback(clientMessage("guild.role_changed", Component.text(user.name()), roleName).color(NamedTextColor.GREEN))
         }
     }
 
@@ -314,10 +322,10 @@ class RouteStream : WebSocketRequestHandler() {
             }
             if (self.acceptingInvites()) {
                 // now false
-                connection.sendFeedback(Component.text("招待を受け取らない設定にしました。", NamedTextColor.GREEN))
+                connection.sendFeedback(clientMessage("guild.invites_off").color(NamedTextColor.GREEN))
             } else {
                 // now true
-                connection.sendFeedback(Component.text("招待を受け取る設定にしました。", NamedTextColor.GREEN))
+                connection.sendFeedback(clientMessage("guild.invites_on").color(NamedTextColor.GREEN))
             }
         }
     }
@@ -331,10 +339,10 @@ class RouteStream : WebSocketRequestHandler() {
             GuildMember(self.guildId(), self.uuid(), self.role(), self.nickname(), !self.hiddenByMember()).update().join()
             if (self.hiddenByMember()) {
                 // now unhidden
-                connection.sendFeedback(Component.text("${guild.name()}のHide設定を解除しました。", NamedTextColor.GREEN))
+                connection.sendFeedback(clientMessage("guild.unhidden", Component.text(guild.name())).color(NamedTextColor.GREEN))
             } else {
                 // now hidden
-                connection.sendFeedback(Component.text("${guild.name()}をHideしました。", NamedTextColor.GREEN))
+                connection.sendFeedback(clientMessage("guild.hidden", Component.text(guild.name())).color(NamedTextColor.GREEN))
             }
         }
     }
@@ -367,12 +375,12 @@ class RouteStream : WebSocketRequestHandler() {
                 try {
                     DurationUtil.convertStringToDuration(duration)
                 } catch (_: IllegalArgumentException) {
-                    connection.sendPacket(OutgoingErrorMessagePacket("時間の形式が無効です: $duration"))
+                    connection.sendError(clientMessage("duration.invalid", Component.text(duration)))
                     return
                 }
             }
             if (duration.isNegative || duration.seconds > 30 * 24 * 60 * 60) { // negative or more than 30 days
-                connection.sendPacket(OutgoingErrorMessagePacket("時間は0秒以上30日以下にする必要があります。"))
+                connection.sendError(clientMessage("duration.out_of_range"))
                 return
             }
             InterChatApi.querySql("UPDATE `players` SET `hide_all_until` = ? WHERE `id` = ?") { ps ->
@@ -381,9 +389,9 @@ class RouteStream : WebSocketRequestHandler() {
                 ps.executeUpdate()
             }
             if (duration.isZero) {
-                connection.sendFeedback(Component.text("HideAllを無効にしました。", NamedTextColor.GREEN))
+                connection.sendFeedback(clientMessage("hide_all.disabled").color(NamedTextColor.GREEN))
             } else {
-                connection.sendFeedback(Component.text("HideAllを${DurationUtil.convertDurationToString(duration)}の間有効にしました。", NamedTextColor.GREEN))
+                connection.sendFeedback(clientMessage("hide_all.enabled", DurationUtil.durationComponent(duration)).color(NamedTextColor.GREEN))
             }
         }
     }
@@ -395,12 +403,20 @@ class RouteStream : WebSocketRequestHandler() {
 
         override suspend fun handle(connection: ConnectedSocket) {
             if (!format.contains("%msg") || playerNameVariables.none { format.contains(it) }) {
-                connection.sendPacket(OutgoingErrorMessagePacket("formatには%msgと、%playername/%username/%username-nのいずれかを含める必要があります。"))
+                connection.sendError(
+                    clientMessage(
+                        "format.invalid",
+                        Component.text("%msg"),
+                        Component.text("%playername"),
+                        Component.text("%username"),
+                        Component.text("%username-n"),
+                    )
+                )
                 return
             }
             val self = InterChatApi.guildManager.getMember(connection.getSelectedGuildId(), connection.uuid!!).join()
             if (GuildRole.MODERATOR < self.role()) {
-                connection.sendPacket(OutgoingErrorMessagePacket("Missing permissions"))
+                connection.sendError(clientMessage("error.permission"))
                 return
             }
             InterChatApi.querySql("UPDATE `guilds` SET `format` = ? WHERE `id` = ?") { ps ->
@@ -408,7 +424,7 @@ class RouteStream : WebSocketRequestHandler() {
                 ps.setLong(2, connection.getSelectedGuildId())
                 ps.executeUpdate()
             }
-            connection.sendFeedback(Component.text("チャット形式を変更しました: $format", NamedTextColor.GREEN))
+            connection.sendFeedback(clientMessage("format.changed", Component.text(format)).color(NamedTextColor.GREEN))
             InterChatApi.submitLog(
                 connection.getSelectedGuildId(),
                 InterChatApi.userManager.fetchUser(connection.uuid!!).join(),
@@ -424,9 +440,9 @@ class RouteStream : WebSocketRequestHandler() {
             val user = InterChatApi.getUserByName(connection, player) ?: return
             val blocked = InterChatApi.userManager.blockUser(connection.uuid!!, user.id()).join()
             if (blocked) {
-                connection.sendFeedback(Component.text("${player}をブロックしました。", NamedTextColor.GREEN))
+                connection.sendFeedback(clientMessage("player.blocked", Component.text(player)).color(NamedTextColor.GREEN))
             } else {
-                connection.sendPacket(OutgoingErrorMessagePacket("${player}は既にブロックされています。"))
+                connection.sendError(clientMessage("player.already_blocked", Component.text(player)))
             }
         }
     }
@@ -437,7 +453,7 @@ class RouteStream : WebSocketRequestHandler() {
         override suspend fun handle(connection: ConnectedSocket) {
             val user = InterChatApi.getUserByName(connection, player) ?: return
             InterChatApi.userManager.unblockUser(connection.uuid!!, user.id()).join()
-            connection.sendFeedback(Component.text("${player}のブロックを解除しました。", NamedTextColor.GREEN))
+            connection.sendFeedback(clientMessage("player.unblocked", Component.text(player)).color(NamedTextColor.GREEN))
         }
     }
 
@@ -447,11 +463,11 @@ class RouteStream : WebSocketRequestHandler() {
         override suspend fun handle(connection: ConnectedSocket) {
             val user = InterChatApi.getUserByName(connection, player) ?: return
             if (connection.uuid!! == user.id()) {
-                connection.sendPacket(OutgoingErrorMessagePacket("自分自身にメッセージを送信することはできません。"))
+                connection.sendError(clientMessage("player.self_message"))
                 return
             }
             if (InterChatApi.userManager.isBlocked(connection.uuid!!, user.id()).join()) {
-                connection.sendPacket(OutgoingErrorMessagePacket("${player}をブロックしています。"))
+                connection.sendError(clientMessage("player.is_blocked", Component.text(player)))
                 return
             }
             val self = InterChatApi.userManager.fetchUser(connection.uuid!!).join()
@@ -490,7 +506,7 @@ class RouteStream : WebSocketRequestHandler() {
                 emptyMap()
             )
             connection.sendFeedback(LegacyComponentSerializer.legacyAmpersand().deserialize(formatted)
-                .hoverEvent(HoverEvent.showText(Component.text("クリックでメッセージを書く")))
+                .hoverEvent(HoverEvent.showText(clientMessage("chat.hover_write")))
                 .clickEvent(ClickEvent.suggestCommand("/cguild tell $player ")))
         }
     }

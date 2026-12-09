@@ -19,7 +19,8 @@ import net.azisaba.interchatserver.auth.VerificationStore
 internal suspend fun DefaultWebSocketServerSession.handleStream(plainText: Boolean = false) {
     val server = call.request.queryParameters["server"]
         ?: return close(CloseReason(CloseReason.Codes.GOING_AWAY, "server parameter must be specified"))
-    val socket = ConnectedSocket(server, this, plainText)
+    val translatable = call.request.queryParameters["translatable"] == "1"
+    val socket = ConnectedSocket(server, this, plainText, translatable)
 
     coroutineScope {
         val authenticationTimeout = launch {

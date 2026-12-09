@@ -8,6 +8,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import net.azisaba.interchat.server.protocol.OutgoingComponentPacket
+import net.azisaba.interchat.server.protocol.OutgoingErrorMessagePacket
 import net.azisaba.interchat.server.protocol.OutgoingFeedbackPacket
 import net.azisaba.interchat.server.protocol.OutgoingMessagePacket
 import net.azisaba.interchat.server.protocol.OutgoingPacket
@@ -26,6 +27,7 @@ class ConnectedSocket(
     var server: String,
     val connection: DefaultWebSocketSession,
     val plainText: Boolean = false,
+    private val translatable: Boolean = false,
 ) {
     @Volatile
     var principal: PlayerIdPrincipal? = null
@@ -80,9 +82,19 @@ class ConnectedSocket(
 
     suspend fun sendMessage(message: String) = sendPacket(OutgoingMessagePacket(message))
 
-    suspend fun sendMessage(component: Component) = sendPacket(OutgoingComponentPacket(component))
+    suspend fun sendMessage(component: Component) = sendPacket(OutgoingComponentPacket(renderForClient(component)))
 
-    suspend fun sendFeedback(component: Component) = sendPacket(OutgoingFeedbackPacket(component))
+    suspend fun sendFeedback(component: Component) = sendPacket(OutgoingFeedbackPacket(renderForClient(component)))
+
+    internal suspend fun sendError(component: Component) = sendPacket(
+        OutgoingErrorMessagePacket(
+            message = PlainTextComponentSerializer.plainText().serialize(ClientMessage.renderFallback(component)),
+            json = if (translatable && !plainText) GsonComponentSerializer.gson().serialize(component) else null,
+        )
+    )
+
+    private fun renderForClient(component: Component) =
+        if (translatable && !plainText) component else ClientMessage.renderFallback(component)
 
     fun getSelectedGuildId(): Long =
         try {

@@ -1,5 +1,8 @@
 package net.azisaba.interchatserver.util
 
+import net.azisaba.interchat.server.clientMessage
+import net.kyori.adventure.text.Component
+import net.kyori.adventure.text.JoinConfiguration
 import java.time.Duration
 import java.util.*
 
@@ -33,41 +36,15 @@ object DurationUtil {
         return duration
     }
 
-    fun convertDurationToString(duration: Duration): String {
-        var newDuration = duration
-        var str = ""
-        if (newDuration.toDays() > 0) {
-            str += if (newDuration.toDays() > 1) {
-                "${newDuration.toDays()}日"
-            } else {
-                "${newDuration.toDays()}日"
-            }
-            newDuration = newDuration.minusDays(newDuration.toDays())
-        }
-        if (newDuration.toHours() > 0) {
-            str += if (newDuration.toHours() > 1) {
-                "${newDuration.toHours()}時間"
-            } else {
-                "${newDuration.toHours()}時間"
-            }
-            newDuration = newDuration.minusHours(newDuration.toHours())
-        }
-        if (newDuration.toMinutes() > 0) {
-            str += if (newDuration.toMinutes() > 1) {
-                "${newDuration.toMinutes()}分"
-            } else {
-                "${newDuration.toMinutes()}分"
-            }
-            newDuration = newDuration.minusMinutes(newDuration.toMinutes())
-        }
-        if (newDuration.seconds > 0) {
-            str += if (newDuration.seconds > 1) {
-                "${newDuration.seconds}秒"
-            } else {
-                "${newDuration.seconds}秒"
-            }
-            //duration = duration.minusSeconds(duration.getSeconds());
-        }
-        return str.trim { it <= ' ' }
+    fun durationComponent(duration: Duration): Component {
+        val units = listOf(
+            "days" to duration.toDaysPart(),
+            "hours" to duration.toHoursPart().toLong(),
+            "minutes" to duration.toMinutesPart().toLong(),
+            "seconds" to duration.toSecondsPart().toLong(),
+        )
+        val parts = units.filter { (_, value) -> value > 0 }
+            .map { (unit, value) -> clientMessage("duration.$unit", Component.text(value)) }
+        return Component.join(JoinConfiguration.separator(Component.space()), parts)
     }
 }

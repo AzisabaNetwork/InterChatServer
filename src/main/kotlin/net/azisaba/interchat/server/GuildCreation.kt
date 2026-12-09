@@ -26,12 +26,12 @@ internal object GuildCreation {
     sealed interface Result {
         data class Created(val guildId: Long) : Result
 
-        enum class Rejected(val message: String) : Result {
-            INVALID_NAME("ギルド名が無効です。"),
-            COOLDOWN("ギルドを作成できるのは1時間に1回までです。"),
-            OWNER_LIMIT("オーナーになれるギルドは3個までです。"),
-            ALREADY_EXISTS("その名前のギルドは既に存在します。"),
-            UNKNOWN_PLAYER("InterChat にプレイヤー情報が登録されていません。"),
+        enum class Rejected(val messageKey: String) : Result {
+            INVALID_NAME("guild.create.invalid_name"),
+            COOLDOWN("guild.create.cooldown"),
+            OWNER_LIMIT("guild.create.owner_limit"),
+            ALREADY_EXISTS("guild.create.already_exists"),
+            UNKNOWN_PLAYER("guild.create.unknown_player"),
         }
     }
 

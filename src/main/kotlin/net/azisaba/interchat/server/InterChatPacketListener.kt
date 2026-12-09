@@ -94,12 +94,10 @@ object InterChatPacketListener : PacketListener {
                     } catch (_: Exception) {
                     }
                     runBlocking {
-                        !socket.sendPacket(
-                            OutgoingComponentPacket(
-                                LegacyComponentSerializer.legacySection().deserialize(coloredText)
-                                    .hoverEvent(Component.text("クリックで返信", NamedTextColor.WHITE))
-                                    .clickEvent(ClickEvent.suggestCommand("/cguild tell ${sender.name()} "))
-                            )
+                        !socket.sendMessage(
+                            LegacyComponentSerializer.legacySection().deserialize(coloredText)
+                                .hoverEvent(clientMessage("chat.hover_reply").color(NamedTextColor.WHITE))
+                                .clickEvent(ClickEvent.suggestCommand("/cguild tell ${sender.name()} "))
                         )
                     }
                 } else {
@@ -192,7 +190,12 @@ object InterChatPacketListener : PacketListener {
                 return@collectAsync
             }
             val members = guild.members.join().map { it.uuid() }
-            val message = "§b${from.name()}§6が§b${to.name()}§6をギルド§b${guild.name()}§6に招待しました。招待は5分で期限切れになります。"
+            val message = clientMessage(
+                "invite.announced",
+                Component.text(from.name(), NamedTextColor.AQUA),
+                Component.text(to.name(), NamedTextColor.AQUA),
+                Component.text(guild.name(), NamedTextColor.AQUA),
+            ).color(NamedTextColor.GOLD)
             runBlocking {
                 sockets.forEach { socket ->
                     if (socket.plainText) {
@@ -212,18 +215,22 @@ object InterChatPacketListener : PacketListener {
                     }
                     if (socket.uuid == to.id()) {
                         socket.sendMessage(Component.text("------------------------------", NamedTextColor.YELLOW))
-                        socket.sendMessage("§b${from.name()}§6があなたをギルド§b${guild.name()}§6に招待しました。招待は5分で期限切れになります。")
+                        socket.sendMessage(clientMessage(
+                                "invite.received",
+                                Component.text(from.name(), NamedTextColor.AQUA),
+                                Component.text(guild.name(), NamedTextColor.AQUA),
+                            ).color(NamedTextColor.GOLD))
                         socket.sendMessage(
                             Component.join(
                                 JoinConfiguration.noSeparators(), listOf(
                                     Component.text("[", NamedTextColor.GREEN)
-                                        .append(Component.text("承認(Accept)"))
+                                        .append(clientMessage("invite.accept"))
                                         .append(Component.text("]"))
                                         .decorate(TextDecoration.BOLD)
                                         .clickEvent(ClickEvent.suggestCommand("/cguild accept ${guild.name()}")),
                                     Component.space(),
                                     Component.text("[", NamedTextColor.RED)
-                                        .append(Component.text("拒否(Reject)"))
+                                        .append(clientMessage("invite.reject"))
                                         .append(Component.text("]"))
                                         .decorate(TextDecoration.BOLD)
                                         .clickEvent(ClickEvent.suggestCommand("/cguild reject ${guild.name()}"))
@@ -249,9 +256,9 @@ object InterChatPacketListener : PacketListener {
             }
             val members = guild.members.join().map { it.uuid() }
             val message = if (packet.result() == GuildInviteResult.ACCEPTED) {
-                "§b${user.name()}§6がギルド§b${guild.name()}§6に参加しました。"
+                clientMessage("guild.joined", Component.text(user.name(), NamedTextColor.AQUA), Component.text(guild.name(), NamedTextColor.AQUA)).color(NamedTextColor.GOLD)
             } else {
-                "§b${user.name()}§6がギルド§b${guild.name()}§6の招待を拒否しました。"
+                clientMessage("invite.declined", Component.text(user.name(), NamedTextColor.AQUA), Component.text(guild.name(), NamedTextColor.AQUA)).color(NamedTextColor.GOLD)
             }
             runBlocking {
                 sockets.forEach { socket ->
@@ -271,7 +278,7 @@ object InterChatPacketListener : PacketListener {
                 return@collectAsync
             }
             val members = guild.members.join().map { it.uuid() }
-            val message = "§b${user.name()}§6がギルド§b${guild.name()}§6に参加しました。"
+            val message = clientMessage("guild.joined", Component.text(user.name(), NamedTextColor.AQUA), Component.text(guild.name(), NamedTextColor.AQUA)).color(NamedTextColor.GOLD)
             runBlocking {
                 sockets.forEach { socket ->
                     if (socket.uuid in members) {

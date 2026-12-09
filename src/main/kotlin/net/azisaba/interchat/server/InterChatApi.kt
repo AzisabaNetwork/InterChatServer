@@ -13,8 +13,8 @@ import net.azisaba.interchat.api.user.User
 import net.azisaba.interchat.api.user.UserManager
 import net.azisaba.interchat.api.util.QueryExecutor
 import net.azisaba.interchat.api.util.SQLThrowableConsumer
-import net.azisaba.interchat.server.protocol.OutgoingErrorMessagePacket
 import net.azisaba.interchatserver.DatabaseHolder
+import net.kyori.adventure.text.Component
 import org.intellij.lang.annotations.Language
 import org.mariadb.jdbc.Configuration
 import org.mariadb.jdbc.Driver
@@ -65,11 +65,11 @@ object InterChatApi : InterChat {
     suspend fun getUserByName(connection: ConnectedSocket, name: String): User? {
         val users = userManager.fetchUserByUsername(name).join()
         if (users.isEmpty()) {
-            connection.sendPacket(OutgoingErrorMessagePacket("No such player $name"))
+            connection.sendError(clientMessage("error.player_not_found", Component.text(name)))
             return null
         }
         if (users.size > 1) {
-            connection.sendPacket(OutgoingErrorMessagePacket("Multiple users found for $name"))
+            connection.sendError(clientMessage("error.multiple_players", Component.text(name)))
             return null
         }
         return users[0]
@@ -77,12 +77,14 @@ object InterChatApi : InterChat {
 
     suspend fun checkBan(connection: ConnectedSocket, guildId: Long, player: UUID): GuildBan? =
         guildManager.getBan(guildId, player).join().orElse(null)?.also { ban ->
-            if (ban.reasonPublic()) {
-                // if public / moderator or higher
-                connection.sendPacket(OutgoingErrorMessagePacket("$player is banned from this guild for ${ban.reason()}"))
+            val reason = ban.reason()
+            val playerName = Component.text(player.toString())
+            val message = if (ban.reasonPublic() && reason != null) {
+                clientMessage("guild.banned_reason", playerName, Component.text(reason))
             } else {
-                connection.sendPacket(OutgoingErrorMessagePacket("$player is banned from this guild"))
+                clientMessage("guild.banned", playerName)
             }
+            connection.sendError(message)
         }
 
     fun submitLog(guildId: Long, actor: String?, actorName: String, description: String) {
