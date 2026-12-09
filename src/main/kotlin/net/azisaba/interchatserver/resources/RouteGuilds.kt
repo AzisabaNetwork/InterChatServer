@@ -5,6 +5,8 @@ import io.ktor.resources.*
 import io.ktor.server.auth.*
 import io.ktor.server.routing.RoutingContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import net.azisaba.interchat.server.InterChatApi
 import net.azisaba.interchatserver.auth.PlayerIdPrincipal
 import net.azisaba.interchatserver.handler.RequestHandler
@@ -25,14 +27,14 @@ class RouteGuilds {
                 InterChatApi.guildManager.getGuildsOf(uuid).join()
                     .filter { !it.deleted() }
                     .map { guild ->
-                        mapOf(
-                            "id" to guild.id(),
-                            "name" to guild.name(),
-                            "format" to guild.format(),
-                            "capacity" to guild.capacity(),
-                            "deleted" to guild.deleted(),
-                            "open" to guild.open(),
-                        )
+                        buildJsonObject {
+                            put("id", guild.id())
+                            put("name", guild.name())
+                            put("format", guild.format())
+                            put("capacity", guild.capacity())
+                            put("deleted", guild.deleted())
+                            put("open", guild.open())
+                        }
                     }
             )
         }
