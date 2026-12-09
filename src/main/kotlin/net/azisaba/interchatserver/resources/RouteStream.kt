@@ -23,6 +23,7 @@ import net.azisaba.interchat.api.network.protocol.PrivateMessagePacket
 import net.azisaba.interchat.api.text.KanaTranslator
 import net.azisaba.interchat.api.text.MessageFormatter
 import net.azisaba.interchat.server.ConnectedSocket
+import net.azisaba.interchat.server.GuildCreation
 import net.azisaba.interchat.server.InterChatApi
 import net.azisaba.interchat.server.InterChatPacketListener
 import net.azisaba.interchat.server.JedisBoxProvider
@@ -102,6 +103,20 @@ class RouteStream : WebSocketRequestHandler() {
             val guildMessagePacket =
                 GuildMessagePacket(guildId, connection.server, connection.uuid!!, message, transliteratedMessage)
             Protocol.GUILD_MESSAGE.send(JedisBoxProvider.jedisBox.pubSubHandler, guildMessagePacket)
+        }
+    }
+
+    @SerialName("create")
+    @Serializable
+    data class CreateGuildPacket(val name: String) : Packet {
+        override suspend fun handle(connection: ConnectedSocket) {
+            when (val result = GuildCreation.create(connection.uuid!!, name)) {
+                is GuildCreation.Result.Created -> {
+                    connection.sendPacket(OutgoingGuildPacket(result.guildId))
+                    connection.sendFeedback(Component.text("ギルドを作成しました。"))
+                }
+                is GuildCreation.Result.Rejected -> connection.sendPacket(OutgoingErrorMessagePacket(result.message))
+            }
         }
     }
 
