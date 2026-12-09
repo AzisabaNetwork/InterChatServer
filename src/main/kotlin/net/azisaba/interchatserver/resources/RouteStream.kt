@@ -14,7 +14,9 @@ import net.azisaba.interchat.api.data.SenderInfo
 import net.azisaba.interchat.api.guild.GuildInviteResult
 import net.azisaba.interchat.api.guild.GuildMember
 import net.azisaba.interchat.api.guild.GuildRole
+import net.azisaba.interchat.api.Logger
 import net.azisaba.interchat.api.network.Protocol
+import net.azisaba.interchat.api.network.protocol.GuildSoftDeletePacket
 import net.azisaba.interchat.api.network.RedisKeys
 import net.azisaba.interchat.api.network.protocol.GuildInvitePacket
 import net.azisaba.interchat.api.network.protocol.GuildInviteResultPacket
@@ -24,11 +26,13 @@ import net.azisaba.interchat.api.text.KanaTranslator
 import net.azisaba.interchat.api.text.MessageFormatter
 import net.azisaba.interchat.server.ConnectedSocket
 import net.azisaba.interchat.server.GuildCreation
+import net.azisaba.interchat.server.GuildDeletion
 import net.azisaba.interchat.server.InterChatApi
 import net.azisaba.interchat.server.InterChatPacketListener
 import net.azisaba.interchat.server.JedisBoxProvider
 import net.azisaba.interchat.server.UserDataProviderImpl
 import net.azisaba.interchat.server.clientMessage
+import net.azisaba.interchat.server.protocol.OutgoingGuildDeletedPacket
 import net.azisaba.interchat.server.protocol.OutgoingGuildPacket
 import net.azisaba.interchatserver.handler.WebSocketRequestHandler
 import net.azisaba.interchatserver.auth.VerificationStore
@@ -38,6 +42,7 @@ import net.kyori.adventure.text.event.ClickEvent
 import net.kyori.adventure.text.event.HoverEvent
 import net.kyori.adventure.text.format.NamedTextColor
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer
+import java.sql.SQLException
 import java.time.Duration
 import java.util.concurrent.CompletionException
 
@@ -78,7 +83,17 @@ class RouteStream : WebSocketRequestHandler() {
                 return
             }
             val guildId = guildId ?: connection.getSelectedGuildId()
-            val self = InterChatApi.guildManager.getMember(guildId, connection.uuid!!).join()
+            if (guildId == -1L) {
+                connection.sendError(clientMessage("guild.not_selected"))
+                return
+            }
+            val self = InterChatApi.guildManager.getMember(guildId, connection.uuid!!)
+                .exceptionally { if (it is NoSuchElementException || it.cause is NoSuchElementException) null else throw it }
+                .join()
+            if (self == null || self.guild.join().deleted()) {
+                connection.sendError(clientMessage("guild.unavailable"))
+                return
+            }
             if (self.hiddenByMember()) {
                 connection.sendError(clientMessage("error.guild_hidden"))
                 return
@@ -120,16 +135,61 @@ class RouteStream : WebSocketRequestHandler() {
         }
     }
 
+    @SerialName("delete")
+    @Serializable
+    data class DeleteGuildPacket(val guildId: Long) : Packet {
+        override suspend fun handle(connection: ConnectedSocket) {
+            val actor = connection.uuid!!
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    InterChatApi.getConnection().use { GuildDeletion.delete(it, actor, guildId) }
+                }
+            } catch (e: SQLException) {
+                Logger.getCurrentLogger().error("Failed to delete guild $guildId", e)
+                connection.sendError(clientMessage("guild.delete.failed"))
+                return
+            }
+            when (result) {
+                is GuildDeletion.Result.Deleted -> {
+                    try {
+                        Protocol.GUILD_SOFT_DELETE.send(JedisBoxProvider.jedisBox.pubSubHandler, GuildSoftDeletePacket(guildId, actor))
+                    } catch (e: Exception) {
+                        Logger.getCurrentLogger().error("Failed to publish soft deletion of guild $guildId", e)
+                    }
+                    if (!connection.plainText) connection.sendPacket(OutgoingGuildDeletedPacket(guildId))
+                    connection.sendPacket(OutgoingGuildPacket(connection.getSelectedGuildId()))
+                    connection.sendFeedback(clientMessage("guild.delete.success", Component.text(result.name)).color(NamedTextColor.GREEN))
+                }
+                is GuildDeletion.Result.Rejected -> {
+                    connection.sendPacket(OutgoingGuildPacket(connection.getSelectedGuildId()))
+                    connection.sendError(clientMessage(result.messageKey))
+                }
+            }
+        }
+    }
+
     @SerialName("select")
     @Serializable
     data class SelectPacket(val guildId: Long) : Packet {
         override suspend fun handle(connection: ConnectedSocket) {
-            InterChatApi.queryExecutor.query("UPDATE `players` SET `selected_guild` = ? WHERE `id` = ?") { ps ->
+            InterChatApi.queryExecutor.query(
+                """
+                UPDATE players p
+                LEFT JOIN guilds g ON g.id = ? AND g.deleted = 0
+                LEFT JOIN guild_members m ON m.guild_id = g.id AND m.uuid = p.id
+                SET p.selected_guild = ?
+                WHERE p.id = ? AND (? = -1 OR m.uuid IS NOT NULL)
+                """.trimIndent(),
+            ) { ps ->
                 ps.setLong(1, guildId)
-                ps.setString(2, connection.uuid.toString())
+                ps.setLong(2, guildId)
+                ps.setString(3, connection.uuid.toString())
+                ps.setLong(4, guildId)
                 ps.executeUpdate()
             }
-            connection.sendPacket(OutgoingGuildPacket(guildId))
+            val selectedGuild = connection.getSelectedGuildId()
+            connection.sendPacket(OutgoingGuildPacket(selectedGuild))
+            if (selectedGuild != guildId) connection.sendError(clientMessage("guild.unavailable"))
         }
     }
 
@@ -206,6 +266,10 @@ class RouteStream : WebSocketRequestHandler() {
                 InterChatApi.guildManager.fetchGuildByName(guildName).join()
             } catch (_: CompletionException) {
                 connection.sendError(clientMessage("guild.not_invited", Component.text(guildName)))
+                return
+            }
+            if (guild.deleted()) {
+                connection.sendError(clientMessage("guild.unavailable"))
                 return
             }
             val invite = try {

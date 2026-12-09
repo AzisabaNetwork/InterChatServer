@@ -11,6 +11,8 @@ import net.azisaba.interchat.api.network.protocol.*
 import net.azisaba.interchat.api.text.MessageFormatter
 import net.azisaba.interchat.api.util.AsyncUtil
 import net.azisaba.interchat.server.protocol.OutgoingComponentPacket
+import net.azisaba.interchat.server.protocol.OutgoingGuildDeletedPacket
+import net.azisaba.interchat.server.protocol.OutgoingGuildPacket
 import net.azisaba.interchat.server.protocol.OutgoingWebGuildInvitePacket
 import net.azisaba.interchat.server.protocol.OutgoingWebGuildMessagePacket
 import net.azisaba.interchatserver.DatabaseHolder
@@ -241,6 +243,28 @@ object InterChatPacketListener : PacketListener {
                     }
                     if (socket.uuid in members) {
                         socket.sendMessage(message)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun handleGuildSoftDelete(packet: GuildSoftDeletePacket) {
+        val guildFuture = InterChatApi.guildManager.fetchGuildById(packet.guildId())
+        val actorFuture = InterChatApi.userManager.fetchUser(packet.actor())
+        AsyncUtil.collectAsync(guildFuture, actorFuture) { guild, actor ->
+            if (guild == null || !guild.deleted()) return@collectAsync
+            val members = guild.members.join().mapTo(HashSet()) { it.uuid() }
+            val message = actor?.let {
+                clientMessage("guild.delete.announcement", Component.text(it.name()), Component.text(guild.name()))
+                    .color(NamedTextColor.GOLD)
+            }
+            runBlocking {
+                sockets.forEach { socket ->
+                    if (socket.uuid in members) {
+                        if (!socket.plainText) socket.sendPacket(OutgoingGuildDeletedPacket(guild.id()))
+                        socket.sendPacket(OutgoingGuildPacket(socket.getSelectedGuildId()))
+                        if (message != null && socket.uuid != packet.actor()) socket.sendMessage(message)
                     }
                 }
             }

@@ -98,7 +98,12 @@ class ConnectedSocket(
 
     fun getSelectedGuildId(): Long =
         try {
-            InterChatApi.userManager.fetchUser(uuid ?: error("uuid is not set")).join().selectedGuild()
+            InterChatApi.querySql(
+                "SELECT p.selected_guild FROM players p JOIN guilds g ON g.id = p.selected_guild AND g.deleted = 0 WHERE p.id = ?",
+            ) { statement ->
+                statement.setString(1, uuid?.toString() ?: error("uuid is not set"))
+                statement.executeQuery().use { if (it.next()) it.getLong(1) else -1L }
+            }
         } catch (e: CompletionException) {
             if (e.cause !is NoSuchElementException) throw e
             -1L
