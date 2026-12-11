@@ -125,12 +125,12 @@ internal object VerificationStore {
             val hash = TokenUtil.sha256(token)
             val now = now()
             val row = (AccessTokens innerJoin LinkSessions)
-                .select(LinkSessions.id, LinkSessions.minecraftUuid, AccessTokens.expiresAt)
+                .select(LinkSessions.id, LinkSessions.minecraftUuid, LinkSessions.expiresAt)
                 .where {
                     (AccessTokens.hashedToken eq hash) and (AccessTokens.expiresAt greater now) and
                         (LinkSessions.expiresAt greater now) and (LinkSessions.revokedAt eq null)
                 }.singleOrNull() ?: return@inDatabase null
-            PlayerIdPrincipal(row[LinkSessions.minecraftUuid].toJavaUuid(), row[LinkSessions.id].value, row[AccessTokens.expiresAt])
+            PlayerIdPrincipal(row[LinkSessions.minecraftUuid].toJavaUuid(), row[LinkSessions.id].value, row[LinkSessions.expiresAt])
         }
     }
 

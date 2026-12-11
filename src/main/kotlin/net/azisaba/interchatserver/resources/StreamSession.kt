@@ -25,10 +25,10 @@ internal suspend fun DefaultWebSocketServerSession.handleStream(plainText: Boole
     coroutineScope {
         val authenticationTimeout = launch {
             delay(15_000)
-            if (!socket.hasActiveAccess()) socket.closeAccess()
+            if (!socket.hasActiveSession()) socket.closeAccess()
         }
 
-        var accessWatcher: Job? = null
+        var sessionWatcher: Job? = null
         try {
             for (frame in incoming) {
                 if (frame !is Frame.Text) continue
@@ -45,15 +45,15 @@ internal suspend fun DefaultWebSocketServerSession.handleStream(plainText: Boole
                     packet.handle(socket)
                     val authenticated = socket.principal ?: break
                     InterChatPacketListener.sockets += socket
-                    if (!socket.hasActiveAccess() || !VerificationStore.isSessionActive(authenticated.sessionId)) {
+                    if (!socket.hasActiveSession() || !VerificationStore.isSessionActive(authenticated.sessionId)) {
                         socket.closeAccess()
                         break
                     }
                     authenticationTimeout.cancel()
-                    accessWatcher = launch { socket.watchAccess(authenticated.sessionId, authenticated.expiresAt) }
+                    sessionWatcher = launch { socket.watchSession(authenticated.sessionId, authenticated.sessionExpiresAt) }
                     socket.sendPacket(OutgoingGuildPacket(socket.getSelectedGuildId()))
                 } else {
-                    if (!socket.hasActiveAccess()) break
+                    if (!socket.hasActiveSession()) break
                     packet.handle(socket)
                 }
             }
@@ -62,18 +62,18 @@ internal suspend fun DefaultWebSocketServerSession.handleStream(plainText: Boole
             InterChatPacketListener.sockets -= socket
             // The socket's lifetime owns its timeout and revocation checks.
             authenticationTimeout.cancel()
-            accessWatcher?.cancel()
+            sessionWatcher?.cancel()
         }
     }
 }
 
-private suspend fun ConnectedSocket.watchAccess(sessionId: Long, expiresAt: Long) {
-    while (hasActiveAccess()) {
+private suspend fun ConnectedSocket.watchSession(sessionId: Long, expiresAt: Long) {
+    while (hasActiveSession()) {
         val remaining = expiresAt - System.currentTimeMillis()
         if (remaining <= 0) break
         // Every instance observes committed revocations through the shared database.
         delay(minOf(remaining, 1000L))
-        if (!hasActiveAccess() || !VerificationStore.isSessionActive(sessionId)) break
+        if (!hasActiveSession() || !VerificationStore.isSessionActive(sessionId)) break
     }
     closeAccess()
 }

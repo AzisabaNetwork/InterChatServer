@@ -46,12 +46,12 @@ class ConnectedSocket(
     internal suspend fun closeAccess() {
         invalidate()
         withTimeoutOrNull(1000) {
-            connection.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Access expired or revoked"))
+            connection.close(CloseReason(CloseReason.Codes.VIOLATED_POLICY, "Session expired or revoked"))
         }
     }
 
-    internal fun hasActiveAccess(): Boolean =
-        !revoked && principal?.let { it.expiresAt > System.currentTimeMillis() } == true
+    internal fun hasActiveSession(): Boolean =
+        !revoked && principal?.let { it.sessionExpiresAt > System.currentTimeMillis() } == true
 
     /**
      * Sends packet to the connected socket
@@ -59,7 +59,7 @@ class ConnectedSocket(
      * @return If the packet was sent successfully
      */
     suspend fun sendPacket(packet: OutgoingPacket): Boolean {
-        if (!hasActiveAccess()) return false
+        if (!hasActiveSession()) return false
         return try {
             val normalizedPacket = if (!plainText) {
                 packet

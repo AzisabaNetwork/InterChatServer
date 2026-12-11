@@ -20,6 +20,7 @@ import io.ktor.websocket.readText
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -27,6 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import net.azisaba.interchat.api.InterChatProviderProvider
 import net.azisaba.interchat.server.InterChatApi
 import net.azisaba.interchat.server.InterChatPacketListener
+import net.azisaba.interchat.server.protocol.OutgoingGuildPacket
 import net.azisaba.interchatserver.DatabaseConfig
 import net.azisaba.interchatserver.DatabaseHolder
 import net.azisaba.interchatserver.configureResources
@@ -66,6 +68,7 @@ class VerificationIntegrationTest {
         )
         DriverManager.getConnection(DatabaseHolder.interChatConfig.url, user, password).use { connection ->
             connection.createStatement().use {
+                it.execute("CREATE TABLE IF NOT EXISTS guilds (id BIGINT PRIMARY KEY, deleted BOOLEAN)")
                 it.execute(
                     """
                     CREATE TABLE IF NOT EXISTS players (
@@ -185,7 +188,7 @@ class VerificationIntegrationTest {
             assertEquals(HttpStatusCode.Unauthorized, client.get("/v1/userdata") { bearerAuth(firstAccess) }.status)
             assertNotNull(VerificationStore.authenticate(secondAccess))
 
-            // Shorten a fresh access token before authentication to exercise the idle websocket timer.
+            // Exercise token expiration without waiting five minutes.
             val thirdId = create()
             val thirdAccess = exchange(thirdId, approve(thirdId).field("exchange_code")).field("access_token")
             transaction(DatabaseHolder.database) {
@@ -193,9 +196,23 @@ class VerificationIntegrationTest {
                     it[expiresAt] = System.currentTimeMillis() + 2000
                 }
             }
+            val thirdSession = assertNotNull(VerificationStore.authenticate(thirdAccess))
             client.webSocket("/v1/stream/web?server=integration") {
                 send(Frame.Text("""{"type":"auth","access_token":"$thirdAccess"}"""))
                 assertTrue(withTimeout(5000) { (incoming.receive() as Frame.Text).readText() }.contains("guild"))
+                withTimeout(5000) {
+                    while (VerificationStore.authenticate(thirdAccess) != null) delay(50)
+                }
+                assertEquals(HttpStatusCode.Unauthorized, client.get("/v1/userdata") { bearerAuth(thirdAccess) }.status)
+                val socket = InterChatPacketListener.sockets.single { it.principal?.sessionId == thirdSession.sessionId }
+                assertTrue(socket.sendPacket(OutgoingGuildPacket(-1)))
+                assertTrue(withTimeout(5000) { (incoming.receive() as Frame.Text).readText() }.contains("guild"))
+
+                transaction(DatabaseHolder.database) {
+                    LinkSessionsTable.update({ LinkSessionsTable.id eq thirdSession.sessionId }) {
+                        it[expiresAt] = System.currentTimeMillis()
+                    }
+                }
                 assertTrue(withTimeout(5000) { incoming.receiveCatching().isClosed })
             }
 
