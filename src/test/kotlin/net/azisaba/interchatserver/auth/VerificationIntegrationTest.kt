@@ -68,6 +68,7 @@ class VerificationIntegrationTest {
         )
         DriverManager.getConnection(DatabaseHolder.interChatConfig.url, user, password).use { connection ->
             connection.createStatement().use {
+                it.execute("CREATE TABLE IF NOT EXISTS guild_members (guild_id BIGINT, uuid VARCHAR(36))")
                 it.execute("CREATE TABLE IF NOT EXISTS guilds (id BIGINT PRIMARY KEY, deleted BOOLEAN)")
                 it.execute(
                     """
@@ -175,6 +176,33 @@ class VerificationIntegrationTest {
             client.webSocket("/v1/stream?server=integration") {
                 send(Frame.Text("""{"type":"auth","access_token":"$firstAccess"}"""))
                 assertTrue(withTimeout(5000) { (incoming.receive() as Frame.Text).readText() }.contains("guild"))
+                val voiceSocket = InterChatPacketListener.sockets.single { it.uuid == uuid }
+                val guild = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE
+                val join = """{"type":"voice_join","guildId":$guild,"encryption":"mls-sframe-v1"}"""
+                suspend fun response() = withTimeout(5000) { (incoming.receive() as Frame.Text).readText() }
+                send(Frame.Text(join))
+                if (System.getenv("CLOUDFLARE_SFU_APP_ID").isNullOrBlank() ||
+                    System.getenv("CLOUDFLARE_SFU_TOKEN").isNullOrBlank()) {
+                    assertTrue(response().contains("disabled"))
+                } else {
+                    assertTrue(response().contains("forbidden"))
+                    InterChatApi.getConnection().use { db ->
+                        db.createStatement().use { stmt ->
+                            stmt.execute("INSERT INTO guilds (id,deleted) VALUES ($guild,0)")
+                            val insert = "INSERT INTO guild_members (guild_id,uuid) VALUES ($guild,'$uuid')"
+                            stmt.execute(insert)
+                            send(Frame.Text(join))
+                            assertTrue(response().contains("voice_state"))
+                            stmt.execute("DELETE FROM guild_members WHERE guild_id=$guild")
+                            assertTrue(response().contains("access_lost"))
+                            assertNull(voiceSocket.voiceGuild)
+                            stmt.execute(insert)
+                            send(Frame.Text(join))
+                            assertTrue(response().contains("voice_state"))
+                            assertEquals(guild, voiceSocket.voiceGuild)
+                        }
+                    }
+                }
                 val rotated = tokenCall("refresh", firstRefresh)
                 assertEquals(HttpStatusCode.OK, rotated.status)
                 val rotatedAccess = rotated.field("access_token")
@@ -184,6 +212,7 @@ class VerificationIntegrationTest {
                 assertNull(VerificationStore.authenticate(rotatedAccess))
                 assertNull(VerificationStore.authenticate(firstAccess))
                 assertTrue(withTimeout(5000) { incoming.receiveCatching().isClosed })
+                withTimeout(5000) { while (voiceSocket.voiceGuild != null) delay(10) }
             }
             assertEquals(HttpStatusCode.Unauthorized, client.get("/v1/userdata") { bearerAuth(firstAccess) }.status)
             assertNotNull(VerificationStore.authenticate(secondAccess))

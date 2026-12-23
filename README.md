@@ -117,3 +117,35 @@ The MariaDB integration test uses `INTERCHAT_TEST_DATABASE_URL` and
 `INTERCHAT_TEST_GUILD_DATABASE_URL` for two dedicated test databases.
 It creates the schema and writes test data. Set `INTERCHAT_TEST_DATABASE_USER`
 and `INTERCHAT_TEST_DATABASE_PASSWORD` for the test database account.
+
+## ギルド通話
+
+Cloudflare Realtime SFU のアプリを作成し、InterChatServer の環境変数に設定します。
+両方が揃うまで通話は無効です。トークンは Mod に配布しません。
+
+```sh
+export CLOUDFLARE_SFU_APP_ID='<App ID>'
+export CLOUDFLARE_SFU_TOKEN='<SFU app secret>'
+```
+
+[Cloudflare SFU HTTP API](https://developers.cloudflare.com/realtime/sfu/https-api/) への通信はサーバーで行います。
+通話はプロセス内でギルドごとに1室です。同じギルドの参加者は同一インスタンスに接続してください。
+1接続につき1室、同室の同一 UUID は1接続までです。Minecraft のログイン状態や選択ギルドには依存しません。
+
+### WebSocket の流れ
+
+既存の `/v1/stream` で認証し、最初の guild を受信してから送信します。
+
+```json
+{"type":"voice_join","guildId":7,"encryption":"mls-sframe-v1"}
+```
+
+1. voice_state は guildId、self、epoch、participants を返します。各参加者は uuid、muted、ready、published を持ちます。epoch は名簿の世代を示す文字列です。以降は退出以外の各要求に含めます。
+2. voice_mls の payload は Base64 で最大65536文字です。target に同室の UUID を指定するか、省略して自分以外へ配信します。送信元 sender は認証済み UUID です。秘密鍵や平文の音声鍵は送信しません。
+3. クライアントで MLS の参加者検証と SFrame 鍵の設定を終えて voice_ready を送ります。サーバーは準備完了の申告を要求します。暗号化そのものの検証と平文フレームの拒否はクライアントの責務です。
+4. voice_publish に音声1本の mid と SDP オファー sdp を指定します。サーバーは SFU セッションを作成し voice_answer で sdp を返します。ICE 候補を含めてください。
+5. 公開後、voice_subscribe の target に相手の UUID を指定します。voice_offer の target、mid、sdp を反映し voice_answer に sdp を入れて返します。voice_negotiated を待って次の相手を購読します。
+6. voice_mute の muted で自己ミュートを共有します。マイク停止はクライアントで行います。voice_leave で退出します。voice_left の reason が終了理由、voice_error の code が要求エラーです。
+
+参加・退出・除名のたびに全トラックを閉じ、新しい epoch を通知します。残ったクライアントも古い接続と鍵を破棄し、手順2からやり直します。所属は操作時と約1秒ごとに再確認します。認証失効・切断時は退出し、ギルド削除で部屋を閉じます。
+SFU の強制終了に失敗した場合にも古い鍵を再利用しないでください。

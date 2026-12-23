@@ -30,6 +30,9 @@ class ConnectedSocket(
     private val translatable: Boolean = false,
 ) {
     @Volatile
+    internal var voiceGuild: Long? = null
+
+    @Volatile
     var principal: PlayerIdPrincipal? = null
         internal set
 

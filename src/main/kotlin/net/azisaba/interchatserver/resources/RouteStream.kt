@@ -36,6 +36,7 @@ import net.azisaba.interchat.server.protocol.OutgoingGuildDeletedPacket
 import net.azisaba.interchat.server.protocol.OutgoingGuildPacket
 import net.azisaba.interchatserver.handler.WebSocketRequestHandler
 import net.azisaba.interchatserver.auth.VerificationStore
+import net.azisaba.interchatserver.voice.voiceRooms
 import net.azisaba.interchatserver.util.DurationUtil
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.event.ClickEvent
@@ -151,6 +152,7 @@ class RouteStream : WebSocketRequestHandler() {
             }
             when (result) {
                 is GuildDeletion.Result.Deleted -> {
+                    voiceRooms.deleted(guildId)
                     try {
                         Protocol.GUILD_SOFT_DELETE.send(JedisBoxProvider.jedisBox.pubSubHandler, GuildSoftDeletePacket(guildId, actor))
                     } catch (e: Exception) {

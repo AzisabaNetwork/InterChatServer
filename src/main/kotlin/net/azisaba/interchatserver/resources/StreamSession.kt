@@ -15,6 +15,7 @@ import net.azisaba.interchat.server.ConnectedSocket
 import net.azisaba.interchat.server.InterChatPacketListener
 import net.azisaba.interchat.server.protocol.OutgoingGuildPacket
 import net.azisaba.interchatserver.auth.VerificationStore
+import net.azisaba.interchatserver.voice.voiceRooms
 
 internal suspend fun DefaultWebSocketServerSession.handleStream(plainText: Boolean = false) {
     val server = call.request.queryParameters["server"]
@@ -63,6 +64,7 @@ internal suspend fun DefaultWebSocketServerSession.handleStream(plainText: Boole
             // The socket's lifetime owns its timeout and revocation checks.
             authenticationTimeout.cancel()
             sessionWatcher?.cancel()
+            voiceRooms.disconnect(socket)
         }
     }
 }
@@ -74,6 +76,8 @@ private suspend fun ConnectedSocket.watchSession(sessionId: Long, expiresAt: Lon
         // Every instance observes committed revocations through the shared database.
         delay(minOf(remaining, 1000L))
         if (!hasActiveSession() || !VerificationStore.isSessionActive(sessionId)) break
+        voiceRooms.recheck(this)
     }
     closeAccess()
+    voiceRooms.disconnect(this)
 }

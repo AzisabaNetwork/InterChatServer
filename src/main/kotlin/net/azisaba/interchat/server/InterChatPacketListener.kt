@@ -17,6 +17,7 @@ import net.azisaba.interchat.server.protocol.OutgoingWebGuildInvitePacket
 import net.azisaba.interchat.server.protocol.OutgoingWebGuildMessagePacket
 import net.azisaba.interchatserver.DatabaseHolder
 import net.azisaba.interchatserver.Logger
+import net.azisaba.interchatserver.voice.voiceRooms
 import net.azisaba.interchatserver.schemas.SchemaInterChatServer.Message
 import net.azisaba.interchatserver.util.MemoizeFunctions
 import net.kyori.adventure.text.Component
@@ -250,6 +251,9 @@ object InterChatPacketListener : PacketListener {
     }
 
     override fun handleGuildSoftDelete(packet: GuildSoftDeletePacket) {
+        InterChatApi.getAsyncExecutor().execute {
+            runBlocking { voiceRooms.deleted(packet.guildId()) }
+        }
         val guildFuture = InterChatApi.guildManager.fetchGuildById(packet.guildId())
         val actorFuture = InterChatApi.userManager.fetchUser(packet.actor())
         AsyncUtil.collectAsync(guildFuture, actorFuture) { guild, actor ->
