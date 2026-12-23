@@ -35,6 +35,7 @@ class VoiceRoomTest {
         val requests = CopyOnWriteArrayList<String>()
         val http = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         var next = 0
+        var pulls = 0
         http.createContext("/apps/app/sessions/") { exchange ->
             val body = exchange.requestBody.bufferedReader().readText()
             val path = exchange.requestURI.path.substringAfter("sessions/")
@@ -42,7 +43,10 @@ class VoiceRoomTest {
             val result = when {
                 exchange.requestHeaders.getFirst("Authorization") != "Bearer secret" -> """{"errorCode":"auth"}"""
                 path == "new" -> """{"sessionId":"s${++next}"}"""
+                path == "s1/tracks/new" && "remote" in body -> """{"tracks":[{"mid":"1"}]}"""
                 path == "s3/tracks/new" -> """{"tracks":[{"errorCode":"failed"}]}"""
+                path.endsWith("/tracks/new") && "remote" in body && ++pulls == 1 ->
+                    """{"tracks":[{"errorCode":"empty_track_error","errorDescription":"private details"}]}"""
                 path.endsWith("/tracks/new") && "remote" in body ->
                     """{"tracks":[{"mid":"1"}],"sessionDescription":{"type":"offer","sdp":"pull"}}"""
                 path.endsWith("/tracks/new") ->
@@ -116,6 +120,26 @@ class VoiceRoomTest {
                             event("state")
                             this@outer.event("state")
                         }
+                        val pull = """{"type":"voice_subscribe","epoch":"$epoch","target":"${a.uuid}"}"""
+                        val connected = """{"type":"voice_connected","epoch":"$epoch"}"""
+                        send(connected)
+                        val before = event("state").getValue("participants").jsonArray
+                        assertFalse(before.first().jsonObject["published"]!!.jsonPrimitive.boolean)
+                        assertTrue(before.last().jsonObject["published"]!!.jsonPrimitive.boolean)
+                        this@outer.event("state")
+                        send(pull)
+                        assertEquals("true", event("subscription_failed").field("retryable"))
+                        assertTrue(requests.none { "remote" in it })
+                        this@outer.send(connected)
+                        event("state")
+                        this@outer.event("state")
+                        send(pull)
+                        val failure = event("subscription_failed")
+                        assertEquals(epoch, failure.field("epoch"))
+                        assertEquals(a.uuid.toString(), failure.field("target"))
+                        assertEquals("true", failure.field("retryable"))
+                        assertEquals(7L, b.voiceGuild)
+                        assertTrue(requests.none { "/tracks/close" in it })
                         send("""{"type":"voice_subscribe","epoch":"$epoch","target":"unknown"}""")
                         event("error")
                         send("""{"type":"voice_subscribe","epoch":"$epoch","target":"${a.uuid}"}""")
@@ -124,12 +148,28 @@ class VoiceRoomTest {
                         event("negotiated")
                         assertTrue(requests.any { it.startsWith("POST s2/tracks/new") && "s1" in it })
                         assertTrue(requests.any { it.startsWith("PUT s2/renegotiate") })
+                        // Simulate a successful allocation whose SDP is missing. Retain both
+                        // participants and replace the ambiguous connections without a duplicate pull.
+                        this@outer.send("""{"type":"voice_subscribe","epoch":"$epoch","target":"${b.uuid}"}""")
+                        val recovered = event("state")
+                        val replacement = recovered.field("epoch")
+                        assertNotEquals(epoch, replacement)
+                        assertEquals(replacement, this@outer.event("state").field("epoch"))
+                        assertEquals(2, recovered.getValue("participants").jsonArray.size)
+                        assertTrue(recovered.getValue("participants").jsonArray.all {
+                            !it.jsonObject.getValue("published").jsonPrimitive.boolean
+                        })
+                        assertEquals(7L, a.voiceGuild)
+                        assertEquals(7L, b.voiceGuild)
+                        assertEquals(1, requests.count { "s1/tracks/new" in it && "remote" in it })
+                        send(pull)
+                        assertEquals("stale_epoch", event("error").field("code"))
                         members -= b.uuid!!
                         rooms.recheck(b)
                         assertNull(b.voiceGuild)
                         assertEquals("access_lost", event("left").field("reason"))
                         val fresh = this@outer.event("state")
-                        assertNotEquals(epoch, fresh.field("epoch"))
+                        assertNotEquals(replacement, fresh.field("epoch"))
                         assertEquals("false", fresh["participants"]!!.jsonArray.single().jsonObject.field("ready"))
                         assertEquals(2, requests.count { "/tracks/close" in it && "force" in it })
                         assertTrue(requests.any { "s2/tracks/close" in it && """"mid":"1"""" in it })
@@ -151,7 +191,7 @@ class VoiceRoomTest {
                     send(join)
                     event("state")
                     // Processing the next join proves the preceding cleanup finished.
-                    assertTrue(requests.any { "s3/tracks/close" in it })
+                    assertFalse(requests.any { "s3/tracks/close" in it })
                     a.invalidate()
                     rooms.disconnect(a)
                     assertNull(a.voiceGuild)

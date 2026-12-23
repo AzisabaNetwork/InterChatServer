@@ -40,12 +40,16 @@ internal class VoiceRoomManager(
         var ready = false
         var session: String? = null
         val mids = mutableMapOf<String, String>()
-        var pending = false
+        var connected = false
+        var pending: String? = null
+        var stalled = false
     }
 
     private class Room(val guild: Long) {
         val peers = mutableMapOf<String, Peer>()
         var epoch = ""
+        var lastRecovery = -60_000L
+        val clock = kotlin.time.TimeSource.Monotonic.markNow()
     }
 
     private val log = LoggerFactory.getLogger(javaClass)
@@ -61,7 +65,7 @@ internal class VoiceRoomManager(
     }
 
     private suspend fun Room.broadcast() = coroutineScope {
-        val state = peers.values.map { VoiceParticipant(it.id, it.muted, it.ready, it.session != null) }
+        val state = peers.values.map { VoiceParticipant(it.id, it.muted, it.ready, it.connected) }
         peers.values.forEach { launch { it.socket.emit(VoiceState(guild, epoch, it.id, state)) } }
     }
 
@@ -74,17 +78,36 @@ internal class VoiceRoomManager(
             val mids = peer.mids.values.toList()
             peer.session = null
             peer.mids.clear()
-            peer.pending = false
+            peer.connected = false
+            peer.pending = null
+            peer.stalled = false
             peer.ready = false
-            if (session != null) launch {
+            if (session != null && mids.isNotEmpty()) launch {
                 try {
                     sfu!!.close(session, mids)
-                } catch (_: Exception) {
-                    log.warn("SFU track cleanup failed for guild {}", guild)
+                } catch (e: Exception) {
+                    log.warn("SFU track cleanup failed for guild {} peer={} {}", guild, peer.id, diagnostic(e))
                 }
             }
         }
         if (peers.isEmpty()) rooms.remove(guild, this@rotate) else broadcast()
+    }
+
+    private fun diagnostic(e: Exception) = if (e is SfuFailure) e.message else e.javaClass.simpleName
+
+    // Losing an SDP response leaves the SFU allocation ambiguous. Never replay it on the
+    // same connection. Limit whole-room recovery to avoid a loop on a persistent outage.
+    private suspend fun Room.recover(peer: Peer, target: String) {
+        val now = clock.elapsedNow().inWholeMilliseconds
+        if (now - lastRecovery >= 60_000L) {
+            lastRecovery = now
+            log.warn("Rebuilding voice connections for guild {} peer={} target={}", guild, peer.id, target)
+            rotate()
+        } else {
+            peer.stalled = true
+            peer.pending = null
+            peer.socket.emit(VoiceSubscriptionFailed(epoch, target, retryable = false, uncertain = true))
+        }
     }
 
     private suspend fun Room.drop(peer: Peer, reason: String?) {
@@ -162,9 +185,16 @@ internal class VoiceRoomManager(
                     return@withContext socket.emit(VoiceError("stale_epoch"))
                 try {
                     room.signal(peer, packet)
-                } catch (_: Exception) {
-                    log.warn("Voice signaling failed for guild {}", guild)
-                    room.drop(peer, "sfu_error")
+                } catch (e: Exception) {
+                    log.warn("Voice signaling failed for guild {} peer={} packet={} target={} {}",
+                        guild, id, packet.javaClass.simpleName, (packet as? Subscribe)?.target ?: peer.pending, diagnostic(e))
+                    when {
+                        packet is Subscribe && e is SfuFailure && !e.uncertain ->
+                            socket.emit(VoiceSubscriptionFailed(room.epoch, packet.target, e.retryable, uncertain = false))
+                        packet is Subscribe -> room.recover(peer, packet.target)
+                        packet is Answer && peer.pending != null -> room.recover(peer, peer.pending!!)
+                        else -> room.drop(peer, "sfu_error")
+                    }
                 }
             }
         }
@@ -197,25 +227,39 @@ internal class VoiceRoomManager(
                     "a=mid:${packet.mid}" !in packet.sdp.lines()) return reject()
                 val session = sfu!!.create()
                 peer.session = session
-                peer.mids[peer.id] = packet.mid
                 val answer = sfu.publish(session, packet.mid, packet.sdp)
+                peer.mids[peer.id] = packet.mid
                 peer.socket.emit(VoiceAnswer(epoch, answer))
                 broadcast()
+            }
+            is VoiceConnected -> {
+                if (peer.session == null) return reject()
+                if (!peer.connected) {
+                    peer.connected = true
+                    broadcast()
+                }
+            }
+            is SubscriptionAbort -> {
+                if (peer.pending == packet.target) recover(peer, packet.target)
             }
             is Subscribe -> {
                 val session = peer.session ?: return reject()
                 val source = peers[packet.target] ?: return reject()
-                if (peer.pending || packet.target in peer.mids) return reject()
+                if (peer.pending != null || packet.target in peer.mids) return reject()
+                if (!peer.connected || !source.connected || peer.stalled) {
+                    return peer.socket.emit(VoiceSubscriptionFailed(epoch, source.id, !peer.stalled, peer.stalled))
+                }
                 if (!allowed(guild, source.socket)) return drop(source, "access_lost")
                 val (mid, offer) = sfu!!.subscribe(session, source.session ?: return reject())
                 peer.mids[source.id] = mid
-                peer.pending = true
+                peer.pending = source.id
                 peer.socket.emit(VoiceOffer(epoch, source.id, mid, offer))
             }
             is Answer -> {
-                if (!peer.pending || !audioSdp(packet.sdp)) return reject()
+                val target = peer.pending ?: return reject()
+                if (!audioSdp(packet.sdp)) return recover(peer, target)
                 sfu!!.answer(peer.session!!, packet.sdp)
-                peer.pending = false
+                peer.pending = null
                 peer.socket.emit(VoiceNegotiated(epoch))
             }
         }

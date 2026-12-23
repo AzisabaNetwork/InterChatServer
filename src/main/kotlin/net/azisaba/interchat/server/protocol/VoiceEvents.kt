@@ -28,3 +28,8 @@ internal data class VoiceOffer(val epoch: String, val target: String, val mid: S
 
 @Serializable @SerialName("voice_negotiated")
 internal data class VoiceNegotiated(val epoch: String) : OutgoingPacket
+
+@Serializable @SerialName("voice_subscription_failed")
+internal data class VoiceSubscriptionFailed(
+    val epoch: String, val target: String, val retryable: Boolean, val uncertain: Boolean,
+) : OutgoingPacket

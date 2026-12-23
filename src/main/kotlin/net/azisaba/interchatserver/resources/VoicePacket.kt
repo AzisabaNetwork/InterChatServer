@@ -38,3 +38,9 @@ internal data class Subscribe(override val epoch: String, val target: String) : 
 
 @Serializable @SerialName("voice_answer")
 internal data class Answer(override val epoch: String, val sdp: String) : RoomPacket
+
+@Serializable @SerialName("voice_connected")
+internal data class VoiceConnected(override val epoch: String) : RoomPacket
+
+@Serializable @SerialName("voice_subscription_abort")
+internal data class SubscriptionAbort(override val epoch: String, val target: String) : RoomPacket

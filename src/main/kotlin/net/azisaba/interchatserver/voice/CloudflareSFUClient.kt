@@ -8,6 +8,18 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
 
+// Never log SDP, session URLs, credentials or the upstream response body.
+internal class SfuFailure(
+    operation: String,
+    status: Int?,
+    code: String,
+    val uncertain: Boolean,
+) : Exception("operation=$operation http=${status ?: "none"} code=$code") {
+    val retryable = status == 429 || code in setOf(
+        "empty_track_error", "not_found_track_error", "retryable_transient_error",
+    )
+}
+
 internal class CloudflareSFUClient(
     private val appId: String,
     private val token: String,
@@ -15,7 +27,10 @@ internal class CloudflareSFUClient(
 ) {
     private val http = HttpClient.newHttpClient()
 
-    private suspend fun request(method: String, path: String, body: JsonObject? = null): JsonObject {
+    private suspend fun <T> request(
+        operation: String, method: String, path: String, body: JsonObject? = null,
+        decode: (JsonObject) -> T,
+    ): T {
         val request = HttpRequest.newBuilder(URI.create("$base/apps/$appId/sessions/$path"))
             .timeout(Duration.ofSeconds(5))
             .header("Authorization", "Bearer $token")
@@ -23,12 +38,26 @@ internal class CloudflareSFUClient(
             .method(method, body?.let { HttpRequest.BodyPublishers.ofString(it.toString()) }
                 ?: HttpRequest.BodyPublishers.noBody())
             .build()
-        val response = http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).await()
-        check(response.statusCode() in 200..299)
-        val result = Json.parseToJsonElement(response.body()).jsonObject
-        check("errorCode" !in result)
-        result["tracks"]?.jsonArray?.forEach { check("errorCode" !in it.jsonObject) }
-        return result
+        val response = try {
+            http.sendAsync(request, HttpResponse.BodyHandlers.ofString()).await()
+        } catch (e: java.io.IOException) {
+            throw SfuFailure(operation, null, e.javaClass.simpleName, true)
+        }
+        val status = response.statusCode()
+        try {
+            val result = Json.parseToJsonElement(response.body()).jsonObject
+            val item = result["tracks"]?.jsonArray?.firstOrNull { "errorCode" in it.jsonObject }
+            val error = result["errorCode"] ?: item?.jsonObject?.get("errorCode")
+            if (status !in 200..299 || error != null) {
+                val code = error?.jsonPrimitive?.content?.takeIf { it.matches(Regex("[a-zA-Z0-9_-]{1,80}")) }
+                throw SfuFailure(operation, status, code ?: "http_error", (status >= 500 || status == 408) && item == null)
+            }
+            return decode(result)
+        } catch (e: SfuFailure) {
+            throw e
+        } catch (e: Exception) {
+            throw SfuFailure(operation, status, "invalid_response", status in 200..299 || status >= 500 || status == 408)
+        }
     }
 
     private fun description(type: String, sdp: String) = buildJsonObject {
@@ -42,11 +71,12 @@ internal class CloudflareSFUClient(
         return description.getValue("sdp").jsonPrimitive.content.also { check(it.isNotBlank()) }
     }
 
-    suspend fun create(): String = request("POST", "new").getValue("sessionId").jsonPrimitive.content
-        .also { check(it.matches(Regex("[a-zA-Z0-9_-]+"))) }
+    suspend fun create(): String = request("create", "POST", "new") { result ->
+        result.getValue("sessionId").jsonPrimitive.content.also { check(it.matches(Regex("[a-zA-Z0-9_-]+"))) }
+    }
 
     suspend fun publish(session: String, mid: String, offer: String): String {
-        val result = request("POST", "$session/tracks/new", buildJsonObject {
+        return request("publish", "POST", "$session/tracks/new", buildJsonObject {
             put("sessionDescription", description("offer", offer))
             putJsonArray("tracks") {
                 addJsonObject {
@@ -55,13 +85,14 @@ internal class CloudflareSFUClient(
                     put("mid", mid)
                 }
             }
-        })
-        check(result.getValue("tracks").jsonArray.single().jsonObject.getValue("mid").jsonPrimitive.content == mid)
-        return result.sdp("answer")
+        }) { result ->
+            check(result.getValue("tracks").jsonArray.single().jsonObject.getValue("mid").jsonPrimitive.content == mid)
+            result.sdp("answer")
+        }
     }
 
     suspend fun subscribe(session: String, source: String): Pair<String, String> {
-        val result = request("POST", "$session/tracks/new", buildJsonObject {
+        return request("subscribe", "POST", "$session/tracks/new", buildJsonObject {
             putJsonArray("tracks") {
                 addJsonObject {
                     put("location", "remote")
@@ -69,23 +100,24 @@ internal class CloudflareSFUClient(
                     put("trackName", "mic")
                 }
             }
-        })
-        val mid = result.getValue("tracks").jsonArray.single().jsonObject.getValue("mid").jsonPrimitive.content
-        return mid to result.sdp("offer")
+        }) { result ->
+            val mid = result.getValue("tracks").jsonArray.single().jsonObject.getValue("mid").jsonPrimitive.content
+            mid to result.sdp("offer")
+        }
     }
 
     suspend fun answer(session: String, sdp: String) {
-        request("PUT", "$session/renegotiate", buildJsonObject {
+        request("answer", "PUT", "$session/renegotiate", buildJsonObject {
             put("sessionDescription", description("answer", sdp))
-        })
+        }) { Unit }
     }
 
     suspend fun close(session: String, mids: Collection<String>) {
-        request("PUT", "$session/tracks/close", buildJsonObject {
+        request("close", "PUT", "$session/tracks/close", buildJsonObject {
             put("force", true)
             putJsonArray("tracks") {
                 mids.forEach { mid -> addJsonObject { put("mid", mid) } }
             }
-        })
+        }) { Unit }
     }
 }

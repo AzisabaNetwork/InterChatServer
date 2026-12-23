@@ -144,8 +144,16 @@ export CLOUDFLARE_SFU_TOKEN='<SFU app secret>'
 2. voice_mls の payload は Base64 で最大65536文字です。target に同室の UUID を指定するか、省略して自分以外へ配信します。送信元 sender は認証済み UUID です。秘密鍵や平文の音声鍵は送信しません。
 3. クライアントで MLS の参加者検証と SFrame 鍵の設定を終えて voice_ready を送ります。サーバーは準備完了の申告を要求します。暗号化そのものの検証と平文フレームの拒否はクライアントの責務です。
 4. voice_publish に音声1本の mid と SDP オファー sdp を指定します。サーバーは SFU セッションを作成し voice_answer で sdp を返します。ICE 候補を含めてください。
-5. 公開後、voice_subscribe の target に相手の UUID を指定します。voice_offer の target、mid、sdp を反映し voice_answer に sdp を入れて返します。voice_negotiated を待って次の相手を購読します。
+5. voice_answer の適用と WebRTC の CONNECTED を両方確認したら voice_connected を送ります。この通知で published が true になります。自分と相手の接続後に voice_subscribe の target に相手の UUID を指定します。voice_offer の target、mid、sdp を反映し voice_answer に sdp を入れて返します。voice_negotiated を待って次の相手を購読します。
 6. voice_mute の muted で自己ミュートを共有します。マイク停止はクライアントで行います。voice_leave で退出します。voice_left の reason が終了理由、voice_error の code が要求エラーです。
 
 参加・退出・除名のたびに全トラックを閉じ、新しい epoch を通知します。残ったクライアントも古い接続と鍵を破棄し、手順2からやり直します。所属は操作時と約1秒ごとに再確認します。認証失効・切断時は退出し、ギルド削除で部屋を閉じます。
 SFU の強制終了に失敗した場合にも古い鍵を再利用しないでください。
+
+### 購読失敗時の処理
+
+サーバーと Mod の両方を更新してください。旧 Mod は voice_connected を送信しません。
+
+- voice_subscription_failed は epoch、target、retryable、uncertain を返します。retryable が true のときだけ、Mod は同じ購読を1秒、2秒、4秒後に再試行します。待機中は他の参加者を購読できます。
+- SDP 応答を失ったときや、Mod が受け取ったオファーを処理できず voice_subscription_abort で target を通知したときは、同じ接続への再送を避けます。サーバーは名簿を維持して部屋の epoch を更新します。復旧のための更新は1分に1回までです。制限中は uncertain が true になり、その接続での新規購読を次の epoch まで停止します。
+- ミュート中はマイクを無効にし、Opus の無音パケットを SFrame で暗号化して送ります。
